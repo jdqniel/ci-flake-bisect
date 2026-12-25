@@ -1,0 +1,40 @@
+/// The effects the engine may perform. Everything in `engine.blood` is written against these
+/// services; the layers that answer them live in `runners.blood`, `rng.blood` and `journal.blood`.
+namespace flake
+
+/// The test command could not be run, or its output could not be trusted.
+pub struct RunnerError {
+    pub reason: str
+}
+
+/// What one run of a test sequence observed: the names that failed, in no particular order.
+pub struct Report {
+    pub failed: Vec<str>
+}
+
+/// Runs `order` from a clean state (a fresh process, a fresh model) and reports the failures.
+pub service TestRunner {
+    fn run(order: Vec<str>) -> Report fails { RunnerError };
+}
+
+/// A source of randomness. `below(n)` is uniform in `0..n`, for `n > 0`.
+pub service Rng {
+    fn below(n: u64) -> u64;
+}
+
+/// Something worth telling a human about while a search is in flight.
+pub enum Event {
+    Shuffling { round: u64, of: u64 }
+    Suspected { victim: str, position: u64 }
+    Shrunk { from: u64, to: u64 }
+    Ran { tests: u64, failed: u64, elapsed_ns: u64 }
+}
+
+/// Where progress goes. The default drops it.
+pub service Journal default Journal.Null {
+    fn note(event: Event);
+}
+
+pub fn Report.has(r: Report, name: str) -> bool {
+    r.failed.contains(name)
+}

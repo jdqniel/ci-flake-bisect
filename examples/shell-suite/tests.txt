@@ -1,0 +1,9 @@
+# Declared order: test_default_config runs before the test that pollutes it, so CI is green.
+test_parse_args
+test_render_table
+test_default_config
+test_date_format
+test_load_plugins
+test_retry_backoff
+test_unicode_paths
+test_exit_code

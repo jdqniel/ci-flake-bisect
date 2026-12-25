@@ -1,0 +1,24 @@
+namespace flake
+
+/// Drops every event.
+pub layer Journal.Null: Journal {
+    fn note(event: Event) {
+        let _ = event
+    }
+}
+
+/// Writes one line per event to standard error, leaving standard output to the result.
+pub layer Journal.Stderr: Journal needs { std.sys.Stdio } {
+    fn note(event: Event) {
+        std.sys.Stdio.eprintln(describe(event))
+    }
+}
+
+pub fn describe(event: Event) -> str {
+    match event {
+        .Shuffling { round, of } => "shuffle $round/$of"
+        .Suspected { victim, position } => "suspect $victim: passes alone, fails after $position tests"
+        .Shrunk { from, to } => "shrunk $from -> $to"
+        .Ran { tests, failed, elapsed_ns } => "  ran $tests, $failed failed (${elapsed_ns / 1_000_000} ms)"
+    }
+}

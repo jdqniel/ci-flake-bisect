@@ -1,0 +1,57 @@
+/// From a list of tests to the text and exit code a person or a CI job sees.
+namespace flake
+
+pub struct Outcome {
+    pub verdict: Option<Verdict>
+    /// The shuffle that exposed the failure; 0 is the declared order.
+    pub round: u64
+    pub shuffles: u64
+    pub fails_alone: Vec<str>
+}
+
+/// Hunts for a victim, or takes the one given, and diagnoses it.
+pub fn search(tests: Vec<str>, victim: Option<str>, shuffles: u64) -> Outcome needs { TestRunner, Rng, Journal } fails { RunnerError } {
+    if victim is .Some(name) {
+        return Outcome { verdict: .Some(diagnose(tests, name)?), round: 0, shuffles, fails_alone: [] }
+    }
+    let Hunt { finding, fails_alone } = hunt(tests, shuffles)?
+    if finding is .Some(found) {
+        // The hunt just saw this victim pass alone and fail in this order. An answer that denies
+        // either means the test changed its mind.
+        let verdict = match diagnose(found.order, found.victim)? {
+            .Passes { .. } | .FailsAlone { .. } => Verdict.Unstable { victim: found.victim.clone() }
+            other => other.clone()
+        }
+        Outcome { verdict: .Some(move verdict), round: found.round, shuffles, fails_alone }
+    } else {
+        Outcome { verdict: .None, round: 0, shuffles, fails_alone }
+    }
+}
+
+pub fn Outcome.exit_code(o: Outcome) -> u8 {
+    match o.verdict {
+        .Some(.Unknown { .. }) => 2
+        .Some(.Passes { .. }) => 0
+        .Some(_) => 1
+        .None => if o.fails_alone.is_empty() { 0 } else { 1 }
+    }
+}
+
+pub fn render(o: Outcome, seed: u64) -> str {
+    let out = ""
+    for name in o.fails_alone { out.push("FAILS ALONE      $name (order is not the cause)\n") }
+    match o.verdict {
+        .None => out.push("NO FLAKE FOUND   declared order and ${o.shuffles} shuffles (seed $seed)\n")
+        .Some(.Unknown { victim }) => out.push("UNKNOWN TEST     $victim is not in the test list\n")
+        .Some(.FailsAlone { victim }) => out.push("FAILS ALONE      $victim (order is not the cause)\n")
+        .Some(.Passes { victim }) => out.push("PASSES           $victim passes alone and in the given order\n")
+        .Some(.Unstable { victim }) => out.push("UNSTABLE         $victim gives different results for the same order\n")
+        .Some(.OrderDependent { victim, polluters }) => {
+            let origin = if o.round == 0 { "the given order" } else { "shuffle ${o.round}, seed $seed" }
+            out.push("ORDER-DEPENDENT  $victim ($origin)\n")
+            for name in polluters { out.push("  polluter       $name\n") }
+            out.push("  victim         $victim\n")
+        }
+    }
+    out
+}

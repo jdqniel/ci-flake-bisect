@@ -1,0 +1,4 @@
+test_shop.py::test_empty_cart
+test_shop.py::test_register_currency
+test_shop.py::test_register_discount
+test_shop.py::test_total_is_plain

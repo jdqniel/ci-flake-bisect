@@ -1,0 +1,5 @@
+Package {
+    name: "simulated"
+    entry: "simulated.main"
+    deps: [Dep { name: "flake" }]
+}

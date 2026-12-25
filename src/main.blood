@@ -1,0 +1,82 @@
+/// The command line: the only place that wires real layers.
+namespace flake
+
+/// Find the test that breaks another test, and shrink the evidence to a minimal pair.
+@derive(cli.Command)
+@cli.Command(name: "ci-flake-bisect", about: "Find order-dependent flaky tests and shrink them to a minimal polluter/victim sequence.")
+pub struct Options {
+    @cli.Command(help: "File with one test name per line, in declared order", value_name: "FILE")
+    pub tests: str,
+    @cli.Command(help: "Skip the hunt and explain why this test fails in the given order", value_name: "TEST")
+    pub victim: Option<str>,
+    @cli.Command(help: "Shuffled orders to try after the declared one", default: "50", value_name: "N")
+    pub shuffles: u64,
+    @cli.Command(help: "Seed for the shuffles; the same seed replays the same orders", default: "1", value_name: "N")
+    pub seed: u64,
+    @cli.Command(help: "Text before a failed test's name in the command's output", default: "FAILED ", value_name: "TEXT")
+    pub fail_prefix: str,
+    @cli.Command(help: "Give up on a run after this many seconds (0 waits forever)", default: "0", value_name: "SECONDS")
+    pub timeout: u64,
+    @cli.Command(help: "Do not report progress on standard error")
+    pub quiet: bool,
+    @cli.Command(positional: true, trailing_var_arg: true, help: "Test command; test names are appended to it", value_name: "COMMAND")
+    pub command: Vec<str>,
+}
+
+/// Exit codes: 0 found no order dependence, 1 found a problem, 2 could not tell.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    try {
+        let options = cli.parse<Options>(std.os.args())?
+        if options.command.is_empty() { fail cli.refuse("no test command given; put it after `--`") }
+        if options.timeout > MAX_TIMEOUT { fail cli.refuse("--timeout is limited to $MAX_TIMEOUT seconds") }
+        let tests = read_tests(options.tests)?
+        let outcome = provide {
+            TestRunner.Process(options.command.clone(), options.fail_prefix.clone(), options.timeout * 1_000_000_000),
+            Rng.Seeded(options.seed),
+        } {
+            if options.quiet {
+                provide { Journal.Null } { search(tests, options.victim, options.shuffles)? }
+            } else {
+                provide { Journal.Stderr } {
+                    provide { TestRunner.Timed } { search(tests, options.victim, options.shuffles)? }
+                }
+            }
+        }
+        std.sys.Stdio.write_out(render(outcome, options.seed))?
+        outcome.exit_code()
+    } catch {
+        RunnerError { reason } => {
+            std.sys.Stdio.eprintln("error: $reason")
+            2
+        }
+        cli.Usage { message, usage, code, .. } => {
+            if code == 0 {
+                std.sys.Stdio.write_out("$message\n")?
+                0
+            } else {
+                std.sys.Stdio.eprintln("error: $message\n\n$usage")
+                2
+            }
+        }
+        _ => ?
+    }
+}
+
+priv const MAX_TIMEOUT: u64 = 86_400
+
+/// One name per line. Blank lines and `#` comments are skipped; duplicates are refused, because a
+/// name must identify one position in the order.
+pub fn read_tests(path: str) -> Vec<str> needs { std.sys.Fs } fails { cli.Usage } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => { fail cli.refuse("cannot read test list `$path`") }
+    }
+    let tests: Vec<str> = []
+    for line in text.lines() {
+        let name = line.trim()
+        if name.is_empty() || name.starts_with("#") { continue }
+        if tests.contains(name) { fail cli.refuse("`$name` is listed twice in `$path`") }
+        tests.push(move name)
+    }
+    if tests.is_empty() { fail cli.refuse("`$path` lists no tests") }
+    tests
+}

@@ -1,0 +1,53 @@
+/// Zeller and Hildebrandt's `ddmin`, generic over the item and over the failures of the predicate.
+/// It needs no service of its own: whatever `still_fails` performs is the caller's business.
+namespace flake
+
+/// Shrinks `items` to a 1-minimal list: `still_fails` holds for the result, and stops holding if
+/// any single item is removed. Relative order is preserved.
+///
+/// Expects `still_fails(items)` to hold and `still_fails([])` not to. `still_fails` must be
+/// deterministic, but need not be monotone.
+pub fn ddmin<T: std.Clone>(move items: Vec<T>, still_fails: Vec<T> -> bool fails E) -> Vec<T> fails E {
+    let current = items
+    let parts: u64 = 2
+    while current.len() >= 2 {
+        let reduced: Option<Vec<T>> = .None
+        let next_parts: u64 = 2
+
+        for i in 0..parts {
+            let chunk = current.slice(cut(current.len(), parts, i), cut(current.len(), parts, i + 1))
+            if still_fails(chunk)? {
+                reduced = .Some(move chunk)
+                break
+            }
+        }
+
+        // With two parts each complement is the other chunk, which was just tried.
+        if reduced.is_none() && parts > 2 {
+            for i in 0..parts {
+                let rest = current.slice(0, cut(current.len(), parts, i))
+                rest.append_move(current.slice(cut(current.len(), parts, i + 1), current.len()))
+                if still_fails(rest)? {
+                    reduced = .Some(move rest)
+                    next_parts = parts - 1
+                    break
+                }
+            }
+        }
+
+        if move reduced is .Some(smaller) {
+            current = move smaller
+            parts = next_parts
+        } else if parts < current.len() {
+            parts = std.num.min(parts * 2, current.len())
+        } else {
+            break
+        }
+    }
+    current
+}
+
+/// Where part `i` of `parts` starts in a list of `len` items. Parts differ in size by at most one.
+priv fn cut(len: u64, parts: u64, i: u64) -> u64 {
+    len * i / parts
+}

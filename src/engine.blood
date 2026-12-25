@@ -1,0 +1,114 @@
+/// The search itself: find an order that breaks a healthy test, then shrink it. No function here
+/// can touch the host, because no host service appears in any `needs` row.
+namespace flake
+
+/// A test that passed alone and failed as part of `order`. `round` 0 is the declared order,
+/// later rounds are shuffles.
+pub struct Finding {
+    pub victim: str
+    pub order: Vec<str>
+    pub round: u64
+}
+
+/// The result of a hunt. `fails_alone` lists tests that failed with nothing before them; order is
+/// not what breaks those, so the hunt sets them aside.
+pub struct Hunt {
+    pub finding: Option<Finding>
+    pub fails_alone: Vec<str>
+}
+
+/// Why `victim` fails in a given order.
+@derive(Eq)
+pub enum Verdict {
+    /// It fails with nothing before it.
+    FailsAlone { victim: str }
+    /// It passes alone and fails after `polluters`, which is 1-minimal.
+    OrderDependent { victim: str, polluters: Vec<str> }
+    /// It passes alone and in the given order: there is no failure to explain.
+    Passes { victim: str }
+    /// The same sequence gave different answers, so order alone does not explain the failure.
+    Unstable { victim: str }
+    /// `victim` is not in the order.
+    Unknown { victim: str }
+}
+
+/// Runs `tests` as declared, then in up to `rounds` shuffles, until a test that passes alone fails.
+pub fn hunt(tests: Vec<str>, rounds: u64) -> Hunt needs { TestRunner, Rng, Journal } fails { RunnerError } {
+    let fails_alone: Vec<str> = []
+    let order = tests.clone()
+    for round in 0..rounds + 1 {
+        if round > 0 {
+            Journal.note(Event.Shuffling { round, of: rounds })
+            shuffle(mut order)
+        }
+        let report = TestRunner.run(order)?
+        for name in order {
+            if !report.has(name) || fails_alone.contains(name) { continue }
+            if fails(name, [])? {
+                fails_alone.push(name.clone())
+            } else {
+                let finding = Finding { victim: name.clone(), order: order.clone(), round }
+                return Hunt { finding: .Some(move finding), fails_alone }
+            }
+        }
+    }
+    Hunt { finding: .None, fails_alone }
+}
+
+/// Explains why `victim` fails in `order`, shrinking what runs before it to a minimal set.
+pub fn diagnose(order: Vec<str>, victim: str) -> Verdict needs { TestRunner, Journal } fails { RunnerError } {
+    let position = order.find_index { name => name == victim } ?? order.len()
+    if position == order.len() {
+        return Verdict.Unknown { victim: victim.clone() }
+    }
+    if fails(victim, [])? {
+        return Verdict.FailsAlone { victim: victim.clone() }
+    }
+    Journal.note(Event.Suspected { victim: victim.clone(), position })
+
+    let before = order.slice(0, position)
+    if !fails(victim, before)? {
+        return Verdict.Passes { victim: victim.clone() }
+    }
+    let polluters = minimize(victim, move before)?
+
+    // `minimize` memoizes, so check its answer against real runs before reporting it.
+    if fails(victim, polluters)? && !fails(victim, [])? {
+        Verdict.OrderDependent { victim: victim.clone(), polluters }
+    } else {
+        Verdict.Unstable { victim: victim.clone() }
+    }
+}
+
+/// `ddmin` over the tests before `victim`. It can revisit a subset, so the runner is wrapped in a
+/// cache for exactly as long as the search lasts.
+priv fn minimize(victim: str, move before: Vec<str>) -> Vec<str> needs { TestRunner, Journal } fails { RunnerError } {
+    let smallest = before.len()
+    provide { TestRunner.Cached } {
+        ddmin(move before) { candidate =>
+            let failed = fails(victim, candidate)?
+            if failed && candidate.len() < smallest {
+                Journal.note(Event.Shrunk { from: smallest, to: candidate.len() })
+                smallest = candidate.len()
+            }
+            failed
+        }?
+    }
+}
+
+/// Whether `victim` fails when it runs right after `before`.
+priv fn fails(victim: str, before: Vec<str>) -> bool needs { TestRunner } fails { RunnerError } {
+    let order = before.clone()
+    order.push(victim.clone())
+    TestRunner.run(order)?.has(victim)
+}
+
+/// Fisher-Yates, drawing from the `Rng` effect.
+pub fn shuffle(mut tests: Vec<str>) needs { Rng } {
+    let left = tests.len()
+    while left > 1 {
+        let pick = Rng.below(left)
+        left -= 1
+        tests.swap(left, pick)
+    }
+}

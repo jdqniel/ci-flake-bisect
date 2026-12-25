@@ -1,0 +1,15 @@
+/// The whole search with no processes: every effect is answered in memory.
+namespace simulated
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, flake.RunnerError } {
+    let tests = ["test_$i" for i in 0..200u64]
+
+    // test_150 breaks only if test_17 and test_93 have both run, and test_120 has not cleaned up.
+    let rules: Vec<flake.Rule> = [flake.Rule { victim: "test_150", polluters: ["test_17", "test_93"], cleaner: .Some("test_120") }]
+
+    provide { flake.TestRunner.Simulated(move rules), flake.Rng.Seeded(7), flake.Journal.Stderr } {
+        let outcome = flake.search(tests, .None, 50)?
+        std.sys.Stdio.write_out(flake.render(outcome, 7))?
+        std.sys.Stdio.write_out("${flake.Ledger.runs()} simulated runs, no processes\n")?
+    }
+}

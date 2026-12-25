@@ -1,0 +1,120 @@
+/// Layers that answer `TestRunner`: a real process, a model for tests, and two wrappers.
+namespace flake
+
+/// Runs `argv` with the test names appended, in a new process each time. A test failed if a line of
+/// output is `fail_prefix` followed by its name. `timeout_ns` of 0 means no limit.
+pub layer TestRunner.Process(move argv: Vec<str>, move fail_prefix: str, timeout_ns: u64): TestRunner needs { std.sys.Process } {
+    fn run(order: Vec<str>) -> Report fails { RunnerError } {
+        run_process(argv, fail_prefix, timeout_ns, order)?
+    }
+}
+
+priv fn run_process(argv: Vec<str>, fail_prefix: str, timeout_ns: u64, order: Vec<str>) -> Report needs { std.sys.Process } fails { RunnerError } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = std.sys.Stream.Capture
+    std.sys.timeout(mut cmd, timeout_ns)
+    for name in order { std.sys.arg(mut cmd, name) }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = if kind is .TimedOut { "timed out" } else { "could not be started" }
+            fail RunnerError { reason: "`${cmd.program}` $why" }
+        }
+    }
+    let failed = parse_failures("${out.stdout}\n${out.stderr}", fail_prefix, order)
+    let clean = out.status is .Code(0)
+    if !clean && failed.is_empty() {
+        fail RunnerError { reason: "`${cmd.program}` failed without naming a test (no line starts with \"$fail_prefix\")\n${out.stderr.trim()}" }
+    }
+    Report { failed }
+}
+
+/// The tests from `order` that `output` reports as failed. Text after the name is allowed if a
+/// space separates it, and the longest matching name wins, so `a b` is never mistaken for `a`.
+pub fn parse_failures(output: str, fail_prefix: str, order: Vec<str>) -> Vec<str> {
+    let failed: Vec<str> = []
+    for line in output.lines() {
+        if !line.starts_with(fail_prefix) { continue }
+        let rest = line[fail_prefix.len()..line.len()].trim_end()
+        let best = ""
+        for name in order {
+            if name.len() > best.len() && (rest == name || rest.starts_with("$name ")) {
+                best = name.clone()
+            }
+        }
+        if !best.is_empty() && !failed.contains(best) { failed.push(move best) }
+    }
+    failed
+}
+
+/// `victim` fails once every one of `polluters` has run before it, unless `cleaner` ran after the
+/// last of them. With no polluters it always fails.
+pub struct Rule {
+    pub victim: str
+    pub polluters: Vec<str>
+    pub cleaner: Option<str> = .None
+}
+
+/// Reads back what a `TestRunner.Simulated` was asked to do.
+pub service Ledger {
+    fn runs() -> u64;
+}
+
+/// An in-memory suite: pure rules instead of processes, plus a count of the runs.
+pub layer TestRunner.Simulated(move rules: Vec<Rule>): TestRunner, Ledger {
+    let count: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn run(order: Vec<str>) -> Report {
+        std.sync.Shared.with_mutex(count) { mut n => n += 1 }
+        simulate(rules, order)
+    }
+    fn runs() -> u64 {
+        std.sync.Shared.with_mutex(count) { mut n => n }
+    }
+}
+
+pub fn simulate(rules: Vec<Rule>, order: Vec<str>) -> Report {
+    let failed: Vec<str> = []
+    for i in 0..order.len() {
+        for rule in rules {
+            if rule.victim == order[i] && polluted(rule, order, i) && !failed.contains(order[i]) {
+                failed.push(order[i].clone())
+            }
+        }
+    }
+    Report { failed }
+}
+
+priv fn polluted(rule: Rule, order: Vec<str>, end: u64) -> bool {
+    let seen: Vec<str> = []
+    for i in 0..end {
+        if rule.cleaner is .Some(cleaner) && cleaner == order[i] {
+            seen.clear()
+        } else if rule.polluters.contains(order[i]) && !seen.contains(order[i]) {
+            seen.push(order[i].clone())
+        }
+    }
+    seen.len() == rule.polluters.len()
+}
+
+/// Remembers the answer for each exact order. Wraps whichever runner is already provided.
+pub layer TestRunner.Cached: TestRunner needs { TestRunner } {
+    let seen: std.sync.Shared<std.sync.Mutex<Map<str, Report>>> = std.sync.Shared.new_mutex(Map.new<str, Report>())
+    fn run(order: Vec<str>) -> Report fails { RunnerError } {
+        let key = std.text.join(order, "\n")
+        let known = std.sync.Shared.with_mutex(seen) { mut m => m.lookup(key) }
+        if move known is .Some(report) { return report }
+        let report = TestRunner.run(order)?
+        std.sync.Shared.with_mutex(seen) { mut m => m.insert(key.clone(), report.clone()) }
+        report
+    }
+}
+
+/// Journals the size, failures and duration of every run. Wraps whichever runner is provided.
+pub layer TestRunner.Timed: TestRunner needs { TestRunner, std.sys.Clock, Journal } {
+    fn run(order: Vec<str>) -> Report fails { RunnerError } {
+        let start = std.sys.Clock.now()
+        let report = TestRunner.run(order)?
+        let elapsed_ns = std.sys.Clock.now() - start
+        Journal.note(Event.Ran { tests: order.len(), failed: report.failed.len(), elapsed_ns })
+        report
+    }
+}

@@ -1,0 +1,14 @@
+namespace flake
+
+/// SplitMix64 from a fixed seed: the same seed always replays the same draws.
+pub layer Rng.Seeded(seed: u64): Rng {
+    let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> = rng_state(seed)
+    fn below(n: u64) -> u64 {
+        std.sync.Shared.with_mutex(state) { mut rng => rng.below(n) }
+    }
+}
+
+/// Layer steps must be a single call, so nested construction lives here.
+priv fn rng_state(seed: u64) -> std.sync.Shared<std.sync.Mutex<std.rand.Rng>> {
+    std.sync.Shared.new_mutex(std.rand.seeded(seed))
+}

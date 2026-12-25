@@ -1,0 +1,132 @@
+namespace flake
+
+priv fn suite(n: u64) -> Vec<str> {
+    ["t$i" for i in 0..n]
+}
+
+priv fn rule(victim: str, move polluters: Vec<str>) -> Vec<Rule> {
+    [Rule { victim: victim.clone(), polluters }]
+}
+
+test "diagnose shrinks a long order to the polluting pair" {
+    provide { TestRunner.Simulated(rule("t90", ["t17"])), Journal.Null } {
+        let verdict = diagnose(suite(100), "t90")?
+        assert verdict == Verdict.OrderDependent { victim: "t90", polluters: ["t17"] }
+        assert Ledger.runs() < 25
+    }
+}
+
+test "diagnose keeps every polluter the failure needs" {
+    provide { TestRunner.Simulated(rule("t30", ["t4", "t21"])), Journal.Null } {
+        let verdict = diagnose(suite(40), "t30")?
+        assert verdict == Verdict.OrderDependent { victim: "t30", polluters: ["t4", "t21"] }
+    }
+}
+
+test "diagnose sees past a cleaner between polluter and victim" {
+    let rules: Vec<Rule> = [Rule { victim: "v", polluters: ["p"], cleaner: .Some("c") }]
+    provide { TestRunner.Simulated(move rules), Journal.Null } {
+        assert diagnose(["p", "c", "v"], "v")? == Verdict.Passes { victim: "v" }
+        assert diagnose(["c", "a", "p", "b", "v"], "v")? == Verdict.OrderDependent { victim: "v", polluters: ["p"] }
+    }
+}
+
+test "a test that fails alone is not blamed on order" {
+    provide { TestRunner.Simulated(rule("t3", [])), Journal.Null } {
+        assert diagnose(suite(5), "t3")? == Verdict.FailsAlone { victim: "t3" }
+        assert Ledger.runs() == 1
+    }
+}
+
+test "a victim missing from the order is reported without running anything" {
+    provide { TestRunner.Simulated([]), Journal.Null } {
+        assert diagnose(suite(5), "nope")? == Verdict.Unknown { victim: "nope" }
+        assert Ledger.runs() == 0
+    }
+}
+
+test "hunt reports a failure in the declared order as round 0" {
+    provide { TestRunner.Simulated(rule("t5", ["t1"])), Rng.Seeded(1), Journal.Null } {
+        let Hunt { finding, .. } = hunt(suite(8), 10)?
+        assert finding is .Some(_)
+        if finding is .Some(found) {
+            assert found.victim == "t5"
+            assert found.round == 0
+        }
+    }
+}
+
+test "hunt finds a flake the declared order hides" (seed: u64) {
+    // t2 runs before t9 as declared, so only a shuffle can expose it.
+    provide { TestRunner.Simulated(rule("t2", ["t9"])), Rng.Seeded(seed), Journal.Null } {
+        let outcome = search(suite(12), .None, 64)?
+        assert outcome.round > 0
+        assert outcome.exit_code() == 1
+        assert outcome.verdict is .Some(_)
+        if outcome.verdict is .Some(verdict) {
+            assert verdict == Verdict.OrderDependent { victim: "t2", polluters: ["t9"] }
+        }
+    }
+}
+
+test "hunt sets aside tests that fail alone and keeps looking" {
+    let rules: Vec<Rule> = [Rule { victim: "t0", polluters: [] }, Rule { victim: "t6", polluters: ["t3"] }]
+    provide { TestRunner.Simulated(move rules), Rng.Seeded(1), Journal.Null } {
+        let Hunt { finding, fails_alone } = hunt(suite(8), 0)?
+        assert fails_alone == ["t0"]
+        assert finding is .Some(_)
+        if finding is .Some(found) { assert found.victim == "t6" }
+    }
+}
+
+test "a healthy suite exits 0 after every shuffle" {
+    provide { TestRunner.Simulated([]), Rng.Seeded(1), Journal.Null } {
+        let outcome = search(suite(6), .None, 20)?
+        assert outcome.verdict is .None
+        assert outcome.exit_code() == 0
+        assert Ledger.runs() == 21
+    }
+}
+
+test "shuffle permutes, and the seed alone decides how" (seed: u64) {
+    let once = suite(30)
+    let again = suite(30)
+    provide { Rng.Seeded(seed) } { shuffle(mut once) }
+    provide { Rng.Seeded(seed) } { shuffle(mut again) }
+    assert once == again
+    assert once != suite(30)
+    for name in suite(30) { assert once.contains(name) }
+}
+
+/// Fails its last test on every other run, whatever the order.
+layer TestRunner.CoinFlip: TestRunner {
+    let count: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn run(order: Vec<str>) -> Report {
+        let n = std.sync.Shared.with_mutex(count) { mut n => { n += 1; n } }
+        if n % 2 == 0 { Report { failed: [order[order.len() - 1].clone()] } } else { Report { failed: [] } }
+    }
+}
+
+test "a nondeterministic test is called unstable, not order-dependent" {
+    provide { TestRunner.CoinFlip, Journal.Null } {
+        let verdict = diagnose(suite(6), "t4")?
+        assert verdict == Verdict.Unstable { victim: "t4" }
+    }
+}
+
+/// Fails "v" on the second run only, so a hunt sees a failure that never comes back.
+layer TestRunner.Once: TestRunner {
+    let count: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn run(order: Vec<str>) -> Report {
+        let n = std.sync.Shared.with_mutex(count) { mut n => { n += 1; n } }
+        if n == 2 { Report { failed: ["v"] } } else { Report { failed: [] } }
+    }
+}
+
+test "a hunted failure that does not come back is unstable" {
+    provide { TestRunner.Once, Rng.Seeded(1), Journal.Null } {
+        let outcome = search(["a", "v", "b"], .None, 5)?
+        assert outcome.exit_code() == 1
+        assert outcome.verdict is .Some(.Unstable { .. })
+    }
+}

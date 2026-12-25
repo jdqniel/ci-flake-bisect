@@ -1,0 +1,79 @@
+namespace flake
+
+test "the cache answers repeats without running the suite" {
+    provide { TestRunner.Simulated([]) } {
+        provide { TestRunner.Cached } {
+            let _ = TestRunner.run(["a", "b"])?
+            let _ = TestRunner.run(["a", "b"])?
+            let _ = TestRunner.run(["b", "a"])?
+        }
+        assert Ledger.runs() == 2
+    }
+}
+
+test "the timed runner journals what the clock measured" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Clock.Test.set_step(std.time.millis(5))
+        let rules: Vec<Rule> = [Rule { victim: "b", polluters: ["a"] }]
+        provide { TestRunner.Simulated(move rules), Journal.Stderr } {
+            provide { TestRunner.Timed } {
+                let _ = TestRunner.run(["a", "b"])?
+            }
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == "  ran 2, 1 failed (5 ms)\n"
+    }
+}
+
+test "failures are matched by whole test name" {
+    let order: Vec<str> = ["a b", "a", "abc"]
+    assert parse_failures("FAILED a b - boom\nok abc\n", "FAILED ", order) == ["a b"]
+    assert parse_failures("FAILED abcd\n", "FAILED ", order).is_empty()
+    assert parse_failures("FAILED a\r\nFAILED a\r\n", "FAILED ", order) == ["a"]
+}
+
+/// Runs `script` under `sh -c`; test names arrive as `$@`.
+priv fn sh(script: str, timeout_ns: u64) -> Result<Report, RunnerError> needs { std.sys.Process } {
+    provide { TestRunner.Process(["sh", "-c", script.clone(), "sh"], "FAILED ", timeout_ns) } {
+        try TestRunner.run(["a", "b"])
+    }
+}
+
+priv fn reason(move r: Result<Report, RunnerError>) -> str {
+    match move r {
+        .Ok(_) => "ran"
+        .Err(e) => e.reason
+    }
+}
+
+test "the process runner reads failures from a real process" {
+    provide { std.sys.Host } {
+        let ran = sh("for t in \"$$@\"; do echo \"FAILED $$t\"; done; exit 1", 0)
+        assert ran is .Ok(_)
+        if ran is .Ok(report) { assert report.failed == ["a", "b"] }
+    }
+}
+
+test "the process runner refuses to guess" {
+    provide { std.sys.Host } {
+        assert reason(sh("echo broken >&2; exit 3", 0)).contains("without naming a test")
+        assert reason(sh("sleep 5", 100_000_000)).contains("timed out")
+    }
+}
+
+test "test lists skip comments and refuse duplicates" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/ok", "# order\n a \n\nb\n")?
+        std.sys.write_text("/dup", "a\nb\na\n")?
+        assert read_tests("/ok")? == ["a", "b"]
+        let message = try { let _ = read_tests("/dup")?; "" } catch { cli.Usage { message, .. } => message }
+        assert message.contains("listed twice")
+        let missing = try { let _ = read_tests("/none")?; "" } catch { cli.Usage { message, .. } => message }
+        assert missing.contains("cannot read")
+    }
+}
+
+test "the report names polluters before the victim" {
+    let verdict = Verdict.OrderDependent { victim: "v", polluters: ["p"] }
+    let outcome = Outcome { verdict: .Some(move verdict), round: 3, shuffles: 50, fails_alone: [] }
+    assert render(outcome, 9) == "ORDER-DEPENDENT  v (shuffle 3, seed 9)\n  polluter       p\n  victim         v\n"
+}

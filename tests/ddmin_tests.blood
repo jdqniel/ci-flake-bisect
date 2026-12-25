@@ -1,0 +1,83 @@
+namespace flake
+
+test "ddmin finds a single culprit" {
+    let items = [i for i in 0..100u64]
+    let found = ddmin(move items) { xs => xs.contains(73) }
+    assert found == [73]
+}
+
+test "ddmin keeps culprits that only fail together, in order" {
+    let items = [i for i in 0..64u64]
+    let found = ddmin(move items) { xs => xs.contains(3) && xs.contains(40) && xs.contains(63) }
+    assert found == [3, 40, 63]
+}
+
+test "ddmin returns everything when everything matters" {
+    let items = [i for i in 0..9u64]
+    let found = ddmin(move items) { xs => xs.len() == 9 }
+    assert found.len() == 9
+}
+
+test "ddmin cost is logarithmic for one culprit" {
+    let probes: u64 = 0
+    let items = [i for i in 0..1024u64]
+    let found = ddmin(move items) { xs =>
+        probes += 1
+        xs.contains(1023)
+    }
+    assert found == [1023]
+    assert probes <= 20
+}
+
+test "ddmin passes the predicate's failure through" {
+    let items = [i for i in 0..8u64]
+    let reason = try {
+        let _ = ddmin(move items) { xs =>
+            if xs.len() < 4 { fail RunnerError { reason: "lost the runner" } }
+            true
+        }?
+        ""
+    } catch {
+        RunnerError { reason } => reason
+    }
+    assert reason == "lost the runner"
+}
+
+/// A predicate with no structure at all: membership parity mixed with a hash of the subset.
+priv fn jagged(xs: Vec<u64>, salt: u64) -> bool {
+    if xs.len() == 0 { return false }
+    if xs.len() == 24 { return true }
+    let h = salt
+    for x in xs { h = std.rand.splitmix_word(h, x) }
+    h % 3 == 0
+}
+
+test "ddmin is 1-minimal for arbitrary predicates" (seed: u64) {
+    for salt in 0..50u64 {
+        let key = std.rand.splitmix_word(seed, salt)
+        let items = [i for i in 0..24u64]
+        let found = ddmin(move items) { xs => jagged(xs, key) }
+        assert jagged(found, key)
+        for skip in 0..found.len() {
+            let rest = [found[i] for i in 0..found.len() if i != skip]
+            assert !jagged(rest, key)
+        }
+    }
+}
+
+test "ddmin recovers exactly the planted culprits" (seed: u64) {
+    provide { Rng.Seeded(seed) } {
+        for _ in 0..50 {
+            let size = 2 + Rng.below(60)
+            let planted = [i for i in 0..size if Rng.below(8) == 0]
+            if planted.is_empty() { planted.push(Rng.below(size)) }
+            let items = [i for i in 0..size]
+            let found = ddmin(move items) { xs =>
+                let hit: u64 = 0
+                for p in planted { if xs.contains(p) { hit += 1 } }
+                hit == planted.len()
+            }
+            assert found == planted
+        }
+    }
+}
