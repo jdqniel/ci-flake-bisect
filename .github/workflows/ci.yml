@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  BLOOD_VERSION: 0.0.19
+  BLOOD_VERSION: 0.0.26
 
 jobs:
   check:
@@ -19,10 +19,10 @@ jobs:
         include:
           - os: ubuntu-24.04
             host: linux-x86_64
-            sha256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+            sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
           - os: macos-15
             host: macos-arm64
-            sha256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+            sha256: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
