@@ -59,7 +59,7 @@ pub fn diagnose(order: Vec<str>, victim: str) -> Verdict
 
 The CLI installs `TestRunner.Process` + `Rng.Seeded`; tests install `TestRunner.Simulated` in memory. Wrappers (`TestRunner.Cached`, `TestRunner.Timed`) stack cleanly—caching is enabled during `ddmin` and disabled for final confirmation so cached results never mask an `UNSTABLE` test.
 
-*(Note: Blood 0.0.19 effects are single-shot without `resume`, which is all this architecture needs.)*
+*(Note: Blood 0.0.26 effects are single-shot without `resume`, which is all this architecture needs.)*
 
 ```text
 main.blood ── wires handlers ──▶ report ─▶ engine ─▶ ddmin   (pure; no host access)
@@ -71,7 +71,7 @@ main.blood ── wires handlers ──▶ report ─▶ engine ─▶ ddmin   (
 
 ## Build & test
 
-Requires Clang 16+ and Blood 0.0.19 ([releases](https://github.com/anomalyco/blood/releases)).
+Requires Clang 16+ and Blood 0.0.26 ([releases](https://github.com/anomalyco/blood/releases)).
 
 ```sh
 make build     # build/ci-flake-bisect
@@ -79,4 +79,4 @@ make check     # typecheck, lint, 26 Blood tests, 6 E2E checks, 200-test in-memo
 make example   # run the 200-test simulated two-polluter demo
 ```
 
-Notes & Blood 0.0.19 quirks: [AGENTS.md](AGENTS.md). License: [MIT](LICENSE).
+Notes & Blood 0.0.26 quirks: [AGENTS.md](AGENTS.md). License: [MIT](LICENSE).

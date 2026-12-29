@@ -1,7 +1,7 @@
 # ci-flake-bisect
 
 Finds tests that fail only because of what ran before them, and shrinks the order to a minimal
-polluter/victim sequence. Written in Blood 0.0.19; needs Clang 16+.
+polluter/victim sequence. Written in Blood 0.0.26; needs Clang 16+.
 
 ## Commands
 
